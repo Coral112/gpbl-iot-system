@@ -11,29 +11,31 @@ IPAddress gateway(172, 20, 10, 1);
 IPAddress subnet(255, 255, 255, 240); 
 
 // --- Slack Webhook Settings ---
+// WARNING: Hide this webhook URL before making the code public (e.g., GitHub)
 const char slackHost[] = "hooks.slack.com";
 const char slackPath[] = "/services/T09LGNM34SG/B0AGQM4M8H0/V7zjo7Ya0aWTOR5RClZ0ASAI";
 
 // --- Pin Definitions ---
+// Digital Sensor Pins
 const int FLAME_LEFT_PIN = 3;
 const int FLAME_CENTER_PIN = 2;
 const int FLAME_RIGHT_PIN = 4;
 const int GAS_SENSOR_PIN = 12;
 
+// Motor Control Pins (L298N)
 const int MOTOR_IN1 = 11; // Left Motor Forward
-const int MOTOR_IN2 = 10; // Left Motor Backward
-const int MOTOR_IN3 = 8; // Right Motor Forward
-const int MOTOR_IN4 = 7; // Right Motor Backward
+const int MOTOR_IN2 = 10; // Left Motor Backward (WARNING: Conflicts with BUZZER_PIN)
+const int MOTOR_IN3 = 8;  // Right Motor Forward (WARNING: Conflicts with WATER_PUMP_PIN)
+const int MOTOR_IN4 = 7;  // Right Motor Backward
 
-const int WATER_PUMP_PIN = 8;
-const int BUZZER_PIN = 10;
+// Output Pins
+const int WATER_PUMP_PIN = 8; // WARNING: Conflicts with MOTOR_IN3
+const int BUZZER_PIN = 10;    // WARNING: Conflicts with MOTOR_IN2
 
-// --- Thresholds & States ---
-// Note: Adjust thresholds based on your actual sensor readings in the test environment.
-// Some flame sensors output lower values when detecting strong light. 
-// This code assumes HIGHER value = STRONGER fire/gas. If your sensor is inverted, change the logic.
-const int FLAME_THRESHOLD = 300; 
-const int GAS_THRESHOLD = 400;   
+// --- Sensor States ---
+// Set to HIGH or LOW depending on what your digital sensor outputs when it detects fire/gas.
+// If the sensor does not react, try changing this to LOW.
+const int DETECT_STATE = HIGH; 
 
 bool isAlarmActive = false;
 bool slackNotified = false;
@@ -44,7 +46,13 @@ WiFiSSLClient sslClient;
 void setup() {
   Serial.begin(115200);
   
-  // Initialize Pins
+  // Initialize Sensor Pins as INPUT
+  pinMode(FLAME_LEFT_PIN, INPUT);
+  pinMode(FLAME_CENTER_PIN, INPUT);
+  pinMode(FLAME_RIGHT_PIN, INPUT);
+  pinMode(GAS_SENSOR_PIN, INPUT);
+
+  // Initialize Output Pins
   pinMode(MOTOR_IN1, OUTPUT);
   pinMode(MOTOR_IN2, OUTPUT);
   pinMode(MOTOR_IN3, OUTPUT);
@@ -70,29 +78,30 @@ void setup() {
 }
 
 void loop() {
-  // Read Sensors
-  int flameLeft = analogRead(FLAME_LEFT_PIN);
-  int flameCenter = analogRead(FLAME_CENTER_PIN);
-  int flameRight = analogRead(FLAME_RIGHT_PIN);
-  int gasLevel = analogRead(GAS_SENSOR_PIN);
+  // Read Sensors (Digital Logic: 1 or 0)
+  int flameLeft = digitalRead(FLAME_LEFT_PIN);
+  int flameCenter = digitalRead(FLAME_CENTER_PIN);
+  int flameRight = digitalRead(FLAME_RIGHT_PIN);
+  int gasLevel = digitalRead(GAS_SENSOR_PIN);
   
   // Check conditions
-  bool fireDetected = (flameLeft > FLAME_THRESHOLD || flameCenter > FLAME_THRESHOLD || flameRight > FLAME_THRESHOLD);
-  bool gasDetected = (gasLevel > GAS_THRESHOLD);
+  bool fireDetected = (flameLeft == DETECT_STATE || flameCenter == DETECT_STATE || flameRight == DETECT_STATE);
+  bool gasDetected = (gasLevel == DETECT_STATE);
   
   if (fireDetected || gasDetected) {
     if (!isAlarmActive) {
       isAlarmActive = true;
     }
     if (!slackNotified) {
+      // Uncomment the line below to enable actual Slack notifications
       // sendSlackNotification("🚨 ALERT: Fire or Gas detected by the system!");
-      Serial.print("ALERT!");//デバッグ用,上の[//]を消せ
+      Serial.println("ALERT! - Fire/Gas Detected"); // Debugging 
       slackNotified = true;
     }
     
     // Extinguishing Logic: Move towards the flame
     if (fireDetected) {
-      trackFlame(flameLeft, flameCenter, flameRight);
+      trackFlameDigital(flameLeft, flameCenter, flameRight);
     }
   } else {
     stopMotors();
@@ -113,22 +122,21 @@ void loop() {
   delay(50); // Small delay for stability
 }
 
-// --- Tracking Logic ---
-void trackFlame(int left, int center, int right) {
-  // Determine the highest reading to find direction
-  if (center >= left && center >= right) {
+// --- Tracking Logic (Digital Version) ---
+void trackFlameDigital(int left, int center, int right) {
+  // Determine direction based on digital states (1 or 0)
+  if (center == DETECT_STATE) {
     moveForward();
-    // Turn on water pump if the flame is very strong (close)
-    if (center > FLAME_THRESHOLD + 200) {
-      digitalWrite(WATER_PUMP_PIN, HIGH);
-    } else {
-      digitalWrite(WATER_PUMP_PIN, LOW);
-    }
-  } else if (left > center && left > right) {
+    // Turn on water pump if the center sensor detects fire
+    digitalWrite(WATER_PUMP_PIN, HIGH);
+  } else if (left == DETECT_STATE) {
     turnLeft();
     digitalWrite(WATER_PUMP_PIN, LOW);
-  } else if (right > center && right > left) {
+  } else if (right == DETECT_STATE) {
     turnRight();
+    digitalWrite(WATER_PUMP_PIN, LOW);
+  } else {
+    stopMotors();
     digitalWrite(WATER_PUMP_PIN, LOW);
   }
 }
@@ -159,6 +167,13 @@ void handleWebClient(int fL, int fC, int fR, int gas) {
     while (client.connected()) {
       if (client.available()) {
         char c = client.read();
+        
+        // Fixed: Use indexOf for reliable HTTP GET request parsing
+        if (currentLine.indexOf("GET /stop") >= 0) {
+          isAlarmActive = false;
+          slackNotified = false;
+        }
+
         if (c == '\n') {
           if (currentLine.length() == 0) {
             // Send HTML response
@@ -173,10 +188,11 @@ void handleWebClient(int fL, int fC, int fR, int gas) {
             client.println("<body style=\"font-family: Arial; text-align: center; margin-top: 50px;\">");
             client.println("<h1>Fire & Intrusion Alert System</h1>");
             
-            client.print("<p><b>Flame Left:</b> "); client.print(fL); client.println("</p>");
-            client.print("<p><b>Flame Center:</b> "); client.print(fC); client.println("</p>");
-            client.print("<p><b>Flame Right:</b> "); client.print(fR); client.println("</p>");
-            client.print("<p><b>Gas Level:</b> "); client.print(gas); client.println("</p>");
+            // Print digital states (1 or 0)
+            client.print("<p><b>Flame Left (Digital):</b> "); client.print(fL); client.println("</p>");
+            client.print("<p><b>Flame Center (Digital):</b> "); client.print(fC); client.println("</p>");
+            client.print("<p><b>Flame Right (Digital):</b> "); client.print(fR); client.println("</p>");
+            client.print("<p><b>Gas Level (Digital):</b> "); client.print(gas); client.println("</p>");
             
             client.print("<p><b>Alarm Status:</b> ");
             if (isAlarmActive) client.print("<span style=\"color:red;\">ACTIVE</span>");
@@ -195,12 +211,6 @@ void handleWebClient(int fL, int fC, int fR, int gas) {
           }
         } else if (c != '\r') {
           currentLine += c;
-        }
-        
-        // Check if user clicked "Stop Alarm"
-        if (currentLine.endsWith("GET /stop")) {
-          isAlarmActive = false;
-          slackNotified = false;
         }
       }
     }
