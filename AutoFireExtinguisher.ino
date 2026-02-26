@@ -13,7 +13,7 @@ IPAddress subnet(255, 255, 255, 240);
 // --- Slack Webhook Settings ---
 // WARNING: Hide this webhook URL before making the code public (e.g., GitHub)
 const char slackHost[] = "hooks.slack.com";
-const char slackPath[] = "/services/T09LGNM34SG/B0AGQM4M8H0/V7zjo7Ya0aWTOR5RClZ0ASAI";
+const char slackPath[] = "??????????";
 
 // --- Pin Definitions ---
 // Digital Sensor Pins
